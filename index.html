@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Food Delivery Route Optimizer</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <style>
+        #map { height: 500px; width: 100%; }
+        .leaflet-popup-content-wrapper { border-radius: 0.5rem; }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans text-gray-900">
+
+    <div class="container mx-auto p-4">
+        <header class="mb-6 text-center">
+            <h1 class="text-3xl font-bold text-indigo-600">Route Optimizer Demo</h1>
+            <p class="text-gray-600 mt-2">Add locations on the map and calculate the optimal delivery route.</p>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Controls -->
+            <div class="bg-white p-6 rounded-lg shadow-lg lg:col-span-1 border border-gray-200">
+                <h2 class="text-xl font-semibold mb-4">Route Controls</h2>
+                
+                <div class="mb-4">
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Mode</label>
+                    <div class="flex space-x-2">
+                        <button id="btn-set-depot" class="flex-1 py-2 px-4 bg-indigo-600 text-white rounded hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors">
+                            Set Depot
+                        </button>
+                        <button id="btn-add-stop" class="flex-1 py-2 px-4 bg-gray-200 text-gray-800 rounded hover:bg-gray-300 focus:outline-none focus:ring-2 focus:ring-gray-400 transition-colors">
+                            Add Stop
+                        </button>
+                    </div>
+                    <p id="mode-indicator" class="text-xs text-indigo-500 mt-1 font-semibold">Current: Set Depot</p>
+                </div>
+
+                <div class="mb-6">
+                    <h3 class="font-medium text-gray-700 mb-2">Locations</h3>
+                    <ul id="location-list" class="space-y-2 max-h-60 overflow-y-auto text-sm border-t border-b py-2 border-gray-100">
+                        <li class="text-gray-400 italic">No locations added yet.</li>
+                    </ul>
+                    <div class="mt-2 text-right">
+                         <button id="btn-clear" class="text-xs text-red-500 hover:text-red-700 underline">Clear All</button>
+                    </div>
+                </div>
+
+                <button id="btn-optimize" class="w-full py-3 bg-green-600 text-white font-bold rounded-lg hover:bg-green-700 shadow-md transform transition hover:-translate-y-0.5" disabled>
+                    Optimize Route
+                </button>
+
+                <div id="stats" class="mt-6 hidden">
+                    <h3 class="font-semibold text-gray-800 border-b pb-1 mb-2">Route Stats</h3>
+                    <div class="flex justify-between text-sm">
+                        <span>Total Distance:</span>
+                        <span id="total-dist" class="font-bold">0 km</span>
+                    </div>
+                    <div class="flex justify-between text-sm mt-1">
+                        <span>Est. Time (30km/h):</span>
+                        <span id="total-time" class="font-bold">0 mins</span>
+                    </div>
+                    <button id="btn-download" class="mt-4 w-full py-2 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded hover:bg-indigo-100 text-sm">
+                        Download JSON
+                    </button>
+                </div>
+            </div>
+
+            <!-- Map -->
+            <div class="lg:col-span-2 bg-white p-1 rounded-lg shadow-lg border border-gray-200">
+                <div id="map" class="rounded-lg z-0"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- State ---
+        let map;
+        let depot = null;
+        let stops = [];
+        let routeLayer = null;
+        let markers = [];
+        let mode = 'depot'; // 'depot' or 'stop'
+
+        // --- Init Map ---
+        function initMap() {
+            // Default center (New York City mostly arbitrary until geolocation)
+            map = L.map('map').setView([40.7128, -74.0060], 13);
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            }).addTo(map);
+
+            map.on('click', onMapClick);
+        }
+
+        // --- Event Handlers ---
+        function onMapClick(e) {
+            const { lat, lng } = e.latlng;
+            if (mode === 'depot') {
+                setDepot(lat, lng);
+            } else {
+                addStop(lat, lng);
+            }
+        }
+
+        document.getElementById('btn-set-depot').addEventListener('click', () => setMode('depot'));
+        document.getElementById('btn-add-stop').addEventListener('click', () => setMode('stop'));
+        document.getElementById('btn-clear').addEventListener('click', clearAll);
+        document.getElementById('btn-optimize').addEventListener('click', optimizeRoute);
+        document.getElementById('btn-download').addEventListener('click', downloadRoute);
+
+        function setMode(newMode) {
+            mode = newMode;
+            updateUI();
+        }
+
+        function updateUI() {
+            const depotBtn = document.getElementById('btn-set-depot');
+            const stopBtn = document.getElementById('btn-add-stop');
+            const indicator = document.getElementById('mode-indicator');
+            const optimizeBtn = document.getElementById('btn-optimize');
+
+            if (mode === 'depot') {
+                depotBtn.classList.add('ring-2', 'ring-indigo-500');
+                stopBtn.classList.remove('ring-2', 'ring-gray-400');
+                indicator.textContent = 'Current: Set Depot (Restaurant)';
+            } else {
+                stopBtn.classList.add('ring-2', 'ring-gray-400', 'ring-offset-1');
+                depotBtn.classList.remove('ring-2', 'ring-indigo-500');
+                indicator.textContent = 'Current: Add Delivery Stop';
+            }
+
+            optimizeBtn.disabled = !depot || stops.length === 0;
+            if(!optimizeBtn.disabled) {
+                optimizeBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            } else {
+                optimizeBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+            
+            renderList();
+        }
+
+        // --- Logic ---
+        function setDepot(lat, lng) {
+            if (depot) {
+                // Remove old depot marker
+                map.removeLayer(depot.marker);
+            }
+            const marker = L.marker([lat, lng], {
+                icon: L.icon({
+                    iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/markers/marker-icon-2x-violet.png',
+                    shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+                    iconSize: [25, 41],
+                    iconAnchor: [12, 41],
+                    popupAnchor: [1, -34],
+                    shadowSize: [41, 41]
+                })
+            }).addTo(map).bindPopup("<b>Depot</b><br>Start & End").openPopup();
+
+            depot = { lat, lng, marker };
+            // Auto switch to add stops after setting depot
+            setMode('stop');
+        }
+
+        function addStop(lat, lng) {
+            const id = stops.length + 1;
+            const marker = L.marker([lat, lng]).addTo(map).bindPopup(`<b>Stop #${id}</b>`);
+            stops.push({ id, lat, lng, marker });
+            updateUI();
+        }
+
+        function renderList() {
+            const list = document.getElementById('location-list');
+            list.innerHTML = '';
+
+            if (depot) {
+                const li = document.createElement('li');
+                li.className = 'flex justify-between items-center text-indigo-700 font-semibold';
+                li.innerHTML = `<span>🏠 Depot</span> <span class="text-xs text-gray-500">${depot.lat.toFixed(4)}, ${depot.lng.toFixed(4)}</span>`;
+                list.appendChild(li);
+            }
+
+            stops.forEach((stop, index) => {
+                const li = document.createElement('li');
+                li.className = 'flex justify-between items-center';
+                li.innerHTML = `<span>📍 Stop #${stop.id}</span> <span class="text-xs text-gray-500">${stop.lat.toFixed(4)}, ${stop.lng.toFixed(4)}</span>`;
+                list.appendChild(li);
+            });
+
+            if (!depot && stops.length === 0) {
+                list.innerHTML = '<li class="text-gray-400 italic">No locations added yet.</li>';
+            }
+        }
+
+        function clearAll() {
+            if (depot && depot.marker) map.removeLayer(depot.marker);
+            stops.forEach(s => map.removeLayer(s.marker));
+            if (routeLayer) map.removeLayer(routeLayer);
+            
+            depot = null;
+            stops = [];
+            routeLayer = null;
+            document.getElementById('stats').classList.add('hidden');
+            setMode('depot');
+        }
+
+        // --- Optimizer (Nearest Neighbor) ---
+        function calculateDistance(p1, p2) {
+            // Haversine formula (approximate)
+            const R = 6371; // Earth radius km
+            const dLat = (p2.lat - p1.lat) * Math.PI / 180;
+            const dLng = (p2.lng - p1.lng) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                      Math.cos(p1.lat * Math.PI / 180) * Math.cos(p2.lat * Math.PI / 180) * 
+                      Math.sin(dLng/2) * Math.sin(dLng/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return R * c;
+        }
+
+        function optimizeRoute() {
+            if (!depot) return;
+            
+            // Clone stops to not mutate original order in logic until final
+            let unvisited = [...stops];
+            let current = depot;
+            let path = [depot];
+            let totalDist = 0;
+
+            // Greedy Nearest Neighbor
+            while (unvisited.length > 0) {
+                let nearest = null;
+                let minDist = Infinity;
+                let nearestIdx = -1;
+
+                for (let i = 0; i < unvisited.length; i++) {
+                    const d = calculateDistance(current, unvisited[i]);
+                    if (d < minDist) {
+                        minDist = d;
+                        nearest = unvisited[i];
+                        nearestIdx = i;
+                    }
+                }
+
+                current = nearest;
+                path.push(current);
+                totalDist += minDist;
+                unvisited.splice(nearestIdx, 1);
+            }
+
+            // Return to depot
+            const finalLeg = calculateDistance(current, depot);
+            path.push(depot);
+            totalDist += finalLeg;
+
+            drawRoute(path, totalDist);
+        }
+
+        function drawRoute(path, distKm) {
+            if (routeLayer) map.removeLayer(routeLayer);
+
+            const latlngs = path.map(p => [p.lat, p.lng]);
+            routeLayer = L.polyline(latlngs, { color: 'blue', weight: 4, opacity: 0.7 }).addTo(map);
+            map.fitBounds(routeLayer.getBounds(), { padding: [50, 50] });
+
+            // Stats
+            document.getElementById('stats').classList.remove('hidden');
+            document.getElementById('total-dist').textContent = distKm.toFixed(2) + ' km';
+            // Assume 30km/h avg speed -> 0.5 km/min
+            const mins = Math.round((distKm / 30) * 60); 
+            document.getElementById('total-time').textContent = mins + ' mins';
+        }
+
+        function downloadRoute() {
+            // Simple JSON export logic would go here
+            if(!depot || stops.length === 0) return;
+            alert("This would download the route JSON in a real app!");
+        }
+
+        // Init
+        initMap();
+
+    </script>
+</body>
+</html>
